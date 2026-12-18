@@ -31,7 +31,7 @@ const item='A-music-2', blank={vote:'-',note:'',take:0,rev:''};
 const effective=row=>row.note?.trim()&&row.vote!=='X'?'F':row.vote||'-';
 const revision=row=>row?.rev||row?.ts||'';
 const cleanVote=row=>row && Object.hasOwn(words,row.vote)&&typeof row.note==='string';
-async function readAll(){
+async function fetchAll(){
  if(!online){
   const music=JSON.parse(localStorage.getItem(db)||'[]');
   return {first:[],music,raw:{},current:{...blank,...music.at(-1),take:Number(localStorage.getItem(key+':take')||0)}}
@@ -49,39 +49,158 @@ async function readAll(){
  const last=music.at(-1);
  return {raw,first,music,current:{vote:last?.vote||'-',note:last?.note||'',rev:revision(last),take}}
 }
-if($('#out')){
- const stamp=r=>new Date(r.ts).toLocaleString('en-GB');
- const table=(a,b)=>'<table><thead><tr>'+a.map(h=>'<th>'+esc(h)+'</th>').join('')+'</tr></thead><tbody>'+b+'</tbody></table>';
- async function show(){
-  try{
-   const {music,first}=await readAll();
-   const newest=music.slice(-1);
-   let pending=false;
-   try{pending=!!JSON.parse(localStorage.getItem(key)||'null')?.dirty?.length}catch{}
-   const hint=pending?'<p>Showing the last confirmed answer. A draft is still on this device. <a class="back" href="index.html'+suffix+'">Review draft</a></p>':'';
-   $('#out').innerHTML=hint+'<h2>New soundtrack</h2>'+(newest.length?table(['Saved','Vote','Notes'],newest.map(x=>'<tr><td>'+esc(stamp(x))+'</td><td>'+esc(words[effective(x)])+'</td><td class="note">'+esc(x.note)+'</td></tr>').join('')):'<p>No soundtrack feedback yet.</p>')+
-    first.slice().reverse().map(r=>'<section class="person"><h2>First review</h2><p>'+esc(r.name)+' · '+esc(stamp(r))+'</p>'+table(['Edit','Vote','Notes'],ids.map((id,i)=>'<tr><td>'+esc(labels[i])+'</td><td>'+esc(words[r.clicked?.[id]||r.answers[i]])+'</td><td class="note">'+esc(r.notes[id])+'</td></tr>').join(''))+'<p class="note">'+esc(r.overall)+'</p></section>').join('');
-  }catch(e){$('#out').textContent='Could not load answers. Refresh to retry.'}
- }
- $('#refresh').onclick=show;show();window.addEventListener("pageshow",e=>{if(e.persisted)show()});return
+
+async function readAll(){
+ const data=await fetchAll();remember(data,true);return data
 }
-const player=$('#listen video'),past=$('#past'),buttons=$$('.switch button'),status=$('#message'),note=$('#feedback');
-let selection=0;
+// Both views use the same, explicitly formatted rounds. No page URL or raw payload is exported.
+const output=$('#out'), feedback=$('#feedback'), copyBtn=$('#copy'), box=$('#fallback'), notice=$('#copied');
+let knownFirst=[],knownRound=null,knownTake,readDone=false,onlineSnapshot=false;
+let currentDraft=()=>{try{return JSON.parse(localStorage.getItem(key)||'null')}catch{return null}};
+function safeText(s){
+ let v=String(s??'');
+ if(online)v=v.split(token).join('[private]').split(token.slice(0,12)).join('[private]');
+ return v.replace(/(?:https?:\/\/|applenotes:|www\.)[^\s<]+/gi,'[link removed]')
+ .replace(/(?:[?#&]|\b)(?:k|key|access_token|token|password|secret|signature|auth|api[_-]?key)\s*[=:]\s*[^\s&]+/gi,'[private]')
+ .replace(/(?:bearer\s+)?[\w-]{30,}(?:\.[\w-]+)*/gi,'[private]');
+}
+function remember(data,fresh){
+ knownFirst=data.first;knownRound=data.music.at(-1)||null;
+ knownTake=data.raw.listen21?data.current.take:undefined;
+ readDone=true;onlineSnapshot=fresh;
+ if(online&&fresh)try{localStorage.setItem(key+':encrypted-history',JSON.stringify(data.raw))}catch{}
+ enableCopy()
+}
+async function offlineRead(){
+ if(!online)return;
+ try{
+  const raw=JSON.parse(localStorage.getItem(key+':encrypted-history')||'null');
+  if(!raw)return;
+  const first=await Promise.all(raw.submissions.map(unwrap));
+  const music=await Promise.all((raw.music21||[]).map(unwrap));
+  const take=raw.listen21?(await unwrap(raw.listen21)).take:0;
+  if(!onlineSnapshot)remember({raw,first,music,current:{take}},false)
+ }catch{}
+}
+function enableCopy(){copyBtn.disabled=!(readDone||currentDraft()?.dirty?.length)}
+function draft(){
+ const x=currentDraft();
+ if(!cleanVote(x))return null;
+ const changed=x.v===3?x.dirty?.length:!x.ts;
+ return changed?x:null
+}
+function verdict(v){
+ const f=effective(v),clicked=v.vote;
+ return (f==='-'?'No selection':words[f])+(clicked&&clicked!=='-'&&f!==clicked?' ('+words[clicked]+' selected)':f==='F'&&clicked==='-'?' (note only)':'');
+}
+function details(x,id){
+ const s=id?(x.scores?.[id]??x.ratings?.[id]):(x.score??x.rating);
+ return typeof s==='number'||typeof s==='string'?' · Score '+s:''
+}
+function describe(x,title){
+ const note=x.note?.trim()||'';
+ const rows=[title,'A-music-2 · Open or buttoned? · Garage soundtrack — '+verdict(x)+details(x)+(note?' · '+note:'')];
+ if(x.overall?.trim())rows.push('Overall — '+x.overall.trim());
+ return rows
+}
+function rounds(){
+ const result=[],x=draft();
+ if(x)result.push(describe(x,'Round 2 · Unsynced draft'));
+ if(knownRound)result.push(describe(knownRound,'Round 2 · '+(online?(onlineSnapshot?'Saved feedback':'Last synced feedback'):'Device feedback')));
+ const take=x?.dirty?.includes('take')?x.take:knownTake;
+ if(take===0||take===1){
+  if(!result.length)result.push(['Round 2']);
+  result[0].push('Last played · '+(take?'Original':'Garage'))
+ }
+ for(const r of [...knownFirst].reverse()){
+  const rows=['Round 1 · First review'];
+  for(const [i,id] of ids.entries()){
+   const comment=r.notes?.[id]?.trim()||'';
+   const picked=r.clicked?.[id]||r.answers[i]||'-';
+   rows.push(id+' · '+labels[i]+' — '+verdict({vote:picked,note:comment})+details(r,id)+(comment?' · '+comment:''))
+  }
+  if(r.overall?.trim())rows.push('Overall — '+r.overall.trim());
+  result.push(rows)
+ }
+ return result
+}
+function answerText(){
+ const lines=rounds();
+ if(!lines.length)return '';
+ return safeText(['Navy Pinstripe · Review 21',...lines.map(rows=>rows.join('\n')),...(!readDone?['Saved answers unavailable on this device.']:[])].join('\n\n'))
+}
+function selectText(){
+ box.focus();box.select();box.setSelectionRange(0,box.value.length);
+}
+$('#selectAll').onclick=selectText;
+function resetCopy(){
+ notice.textContent='';$('#manual').hidden=true;box.value='';enableCopy()
+}
+copyBtn.onclick=async()=>{
+ const content=answerText();
+ if(!content){notice.textContent='No answers to copy yet.';return}
+ try{
+  await navigator.clipboard.writeText(content);
+  $('#manual').hidden=true;notice.textContent=draft()?'Copied with your unsynced draft.':'Answers copied.'
+ }catch{
+  $('#manual').hidden=false;box.value=content;
+  notice.textContent='Select the text, then tap Copy.';selectText()
+ }
+};
+if(output){
+ function draw(){
+  const groups=rounds();
+  output.innerHTML=groups.length?groups.map(([title,...lines])=>'<section class="person"><h2>'+esc(title)+'</h2>'+lines.map(v=>'<p class="response">'+esc(safeText(v))+'</p>').join('')+'</section>').join(''):'<p>No saved answers yet.</p>';
+  if(!onlineSnapshot&&online)output.insertAdjacentHTML('afterbegin','<p>Online answers unavailable. Showing this device.</p>');
+  enableCopy()
+ }
+ async function show(){
+  try{await readAll();draw()}
+  catch{onlineSnapshot=false;await offlineRead();draw()}
+ }
+ $('#refresh').onclick=()=>{resetCopy();show()};
+ window.addEventListener('storage',e=>{if(e.key===key){resetCopy();draw()}});
+ window.addEventListener('pageshow',e=>{if(e.persisted)show()});
+ window.addEventListener('online',show);show();return
+}
+
+const player=$('#listen video'),past=$('#past'),status=$('#message'),note=$('#feedback');
+// This cut can be played or downloaded only with the existing Notes link.
+const cover=$('#coverMix'),masterLinks=$$('[data-master]'),file=$('.file');
+let opening=false;
+async function openFilm(){
+ if(opening||player.src)return;
+ opening=true;cover.disabled=true;file.textContent='Loading A…';
+ try{
+  if(!online||encode64(await crypto.subtle.digest('SHA-256',utf('review21:access:'+token)))!=='FuGAxN0L4+YrCrQfjzFc/5e3O2JytB16PEhqmr/yKSc='){
+   file.textContent='Open A from the link in Notes';return
+  }
+  const k=await crypto.subtle.importKey('raw',await crypto.subtle.digest('SHA-256',utf('review21:film:'+token)),'AES-GCM',false,['decrypt']);
+  const r=await fetch('A-Duffel-Story.bin',{signal:AbortSignal.timeout(65000)});
+  if(!r.ok)throw Error();
+  const data=new Uint8Array(await r.arrayBuffer());
+  const bytes=await crypto.subtle.decrypt({name:'AES-GCM',iv:data.slice(0,12)},k,data.slice(12));
+  const download=URL.createObjectURL(new Blob([bytes],{type:'video/mp4'}));
+  player.src=download;
+  masterLinks.forEach(a=>{a.href=download;a.removeAttribute('aria-disabled')});
+  file.textContent='Download A · 1440 × 2560';
+  cover.disabled=false;cover.setAttribute('aria-label','Play A with sound')
+ }catch{
+  file.textContent='Retry loading A';cover.disabled=false;cover.setAttribute('aria-label','Retry loading A')
+ }finally{opening=false}
+}
+masterLinks.forEach(a=>a.addEventListener('click',e=>{if(!a.hasAttribute('href')){e.preventDefault();openFilm()}}));
+window.addEventListener('online',openFilm);
+openFilm();
+
 player.controls=false;
-$('#coverMix').onclick=()=>choose(selection);
+$('#coverMix').onclick=()=>{
+ if(!player.src){openFilm();return}player.muted=false;
+ if(player.ended)player.currentTime=0;
+ player.play().catch(()=>{player.controls=true;$('#coverMix').hidden=true})
+};
 player.addEventListener('play',()=>{player.controls=true;$('#coverMix').hidden=true});
 player.addEventListener('ended',()=>{player.controls=false;$('#coverMix').hidden=false});
-function choose(i){
- const time=player.ended||player.currentTime>=player.duration-.12?0:player.currentTime;
- if(selection!==i){
-  selection=i;player.pause();player.src=buttons[i].dataset.take;player.currentTime=time;
-  buttons.forEach((b,j)=>b.setAttribute('aria-pressed',String(j===i)))
-  player.setAttribute('aria-label',i?'A with original soundtrack':'A with new soundtrack')
- }else if(player.ended){player.currentTime=0}
- player.muted=false;
- player.play().catch(e=>{if(e.name!=='AbortError')status.textContent='Tap the video to play.'});
-}
-buttons.forEach((b,i)=>b.onclick=()=>{choose(i);if(i!==state.take)edit('take',i)});
 player.addEventListener('play',()=>{$$('video').forEach(v=>{if(v!==player)v.pause()});if(typeof stop==='function')stop()});
 $$('video').forEach(v=>{if(v!==player)v.addEventListener('play',()=>player.pause())});
 past.addEventListener('toggle',()=>{if(!past.open)$$('.grid video').forEach(v=>v.pause())});
@@ -133,12 +252,9 @@ function pending(){
 }
 function render(){
  if(note.value!==state.note)note.value=state.note;
- $$('.vote [data-val]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.val===effective(state))));
- if(!interacted&&state.take!==selection&&player.paused){
-  selection=state.take;player.src=buttons[selection].dataset.take;
-  buttons.forEach((b,j)=>b.setAttribute('aria-pressed',String(j===selection)));
-  player.setAttribute('aria-label',selection?'A with original soundtrack':'A with new soundtrack')
- }
+ $('#pastVote').textContent=verdict(state);
+ if(state.dirty.length||conflict)$('#history').open=true;
+ enableCopy()
 }
 function schedule(ms=0){
  clearTimeout(timer);timer=setTimeout(sync,ms)
@@ -149,21 +265,13 @@ function edit(field,value){
  if(state.seq&&state.dirty.length)state.parents=[...state.parents.slice(-63),state.seq];
  state.seq=sid();state[field]=value;
  if(!state.dirty.includes(field))state.dirty.push(field);
- persist();render();$('#fallback').hidden=true;
+ persist();render();resetCopy();
  if(!conflict){pending();schedule(field==='note'?520:100)}
 }
-buttons.forEach(b=>b.addEventListener('click',()=>{interacted=true},true));
-$('#coverMix').addEventListener('click',()=>{interacted=true},true);
-$$('.vote button[data-val]').forEach(b=>b.onclick=()=>edit('vote',state.vote===b.dataset.val?'-':b.dataset.val));
 note.oninput=()=>edit('note',note.value);
 note.onblur=()=>{if(state.dirty.length)schedule()};
-$('#copy').onclick=async()=>{
- const v='Review 21 · A · New music · '+words[effective(state)]+' '+state.note;
- try{await navigator.clipboard.writeText(v);$('#copy').textContent='Copied';setTimeout(()=>$('#copy').textContent='Copy answers',1600)}
- catch{$('#fallback').hidden=false;$('#fallback').value=v;$('#fallback').select()}
-};
 function clash(remote){
- conflict=remote;
+ conflict=remote;$('#history').open=true;
  $('#difference').textContent='Online · '+words[remote.vote]+(remote.note?' — '+remote.note:'')+'\nYour draft is still in the fields above.';
  $('#resolve').hidden=false;
  say('conflict','Different edits. Choose which to keep.')
@@ -185,10 +293,10 @@ function adopt(current){
  state={...initial(),...current,base:current,seq:state.seq};
  persist();render();failures=0;conflict=null;$('#resolve').hidden=true;
  if(!online)return say(durable?'local':'failed',durable?'Saved on this device only.':'Device storage unavailable.');
- if(!current.rev&&!current.take&&!state.seq)return say('ready','Answers save automatically.');
+ if(!current.rev&&!current.take&&!state.seq)return say('ready','Notes save automatically.');
  if(!current.rev)return say('saved','Listening choice saved online.');
- const flag=effective(state)==='F'&&state.note.trim()?' · Note flags this edit':'';
- say('saved','Saved online'+flag)
+ const flag='';
+ say('saved','Previous feedback saved online.')
 }
 function changes(remote){
  if(state.base.rev&&!remote.rev&&online)throw Error('missing history');
@@ -208,7 +316,7 @@ async function reconcile(){
  const {out,answer,listen}=plan;
  if(!answer&&!listen){adopt(remote);return}
  const seq=state.seq;
- const row={id:item,vote:out.vote,note:out.note,rev:seq,ts:new Date().toISOString(),auto:1};
+ const row={...before.music.at(-1),editor21:1,id:item,vote:out.vote,note:out.note,rev:seq,ts:new Date().toISOString(),auto:1};
  if(!online){
   if(answer)localStorage.setItem(db,JSON.stringify([...before.music.filter(v=>!v.auto),row]));
   if(listen)localStorage.setItem(key+':take',String(out.take));
@@ -216,7 +324,7 @@ async function reconcile(){
  }
  const body={...before.raw};
  if(answer){
-  const old=(body.music21||[]).filter((_,i)=>!before.music[i].auto);
+  const old=(body.music21||[]).filter((_,i)=>!before.music[i].editor21);
   body.music21=[...old,await wrap(row)]
  }
  if(listen)body.listen21=await wrap({take:out.take});
@@ -267,5 +375,5 @@ $$('a.results').forEach(a=>a.addEventListener('click',async e=>{
  for(let i=0;i<55&&state.dirty.length&&!conflict&&navigator.onLine;i++)await sleep(100);
  if(!conflict)location.assign(a.href)
 }));
-render();if(state.dirty.length)pending();sync();
+currentDraft=()=>state;offlineRead();render();if(state.dirty.length)pending();sync();
 })();
