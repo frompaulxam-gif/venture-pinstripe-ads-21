@@ -116,7 +116,11 @@ send.onclick=async()=>{
 };
 fill();
 if(!target&&location.hash==='#carousel')target='carousel';
-if(['carousel','answers','A','B','C','top'].includes(target))requestAnimationFrame(()=>document.getElementById(target).scrollIntoView());
+if(['carousel','answers','A','B','C','top'].includes(target)){
+ const jump=()=>document.getElementById(target)?.scrollIntoView();
+ jump();
+ window.addEventListener('load',()=>{if(!scrollY&&!changes)jump()},{once:true});
+}
 if(!online)msg.textContent='Local review. Use your link from Notes to sync answers.';
 if(online&&!seed){
  load().then(rows=>{

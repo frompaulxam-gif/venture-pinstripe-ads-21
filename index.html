@@ -111,4 +111,4 @@ pane.addEventListener('touchstart',e=>{from=[e.touches[0].clientX,e.touches[0].c
 pane.addEventListener('touchend',e=>{if(!from)return;const x=e.changedTouches[0].clientX-from[0],y=e.changedTouches[0].clientY-from[1];if(Math.abs(x)>36&&Math.abs(x)>Math.abs(y)*1.3)go(index+(x<0?1:-1));from=null},{passive:true});
 movie.addEventListener('play',stop);
 videos.forEach(v=>v.addEventListener('play',()=>movie.pause()));
-</script><script src="answers.js"></script></body></html>
+</script><script src="answers.js?v=2"></script></body></html>
